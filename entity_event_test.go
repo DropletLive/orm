@@ -153,3 +153,28 @@ func TestParseCDCIdentity(t *testing.T) {
 	_, _, err = parseCDCIdentity([]byte(`{"before":null,"after":null,"op":"t"}`))
 	require.Error(t, err)
 }
+
+func TestOnlyIgnoredChanged(t *testing.T) {
+	ignore := map[string]struct{}{}
+	IgnoreFields(TimeField{Column: "StartsAt"})(&handlerConfig{ignoreFields: ignore})
+
+	base := &cdcTestRow{F0: 7, F4: time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)}
+	seen := &cdcTestRow{F0: 7, F4: time.Date(2026, 12, 5, 10, 1, 0, 0, time.UTC)}
+	seenAndNote := &cdcTestRow{F0: 7, F4: seen.F4, F7: sql.NullString{String: "x", Valid: true}}
+	encode := func(r *cdcTestRow) map[string]any { return EncodeCDCRow(cdcTestColumns, r.fields()) }
+
+	payload := func(op string, before, after *cdcTestRow) []byte {
+		change := CDCChange{Op: op, After: encode(after)}
+		if before != nil {
+			change.Before = encode(before)
+		}
+		return cdcTestPayload(t, change)
+	}
+
+	require.True(t, onlyIgnoredChanged(payload(CDCOpUpdate, base, seen), DirtyUpdate, ignore))
+	require.False(t, onlyIgnoredChanged(payload(CDCOpUpdate, base, seenAndNote), DirtyUpdate, ignore))
+	require.False(t, onlyIgnoredChanged(payload(CDCOpUpdate, base, base), DirtyUpdate, ignore), "a replay still fires")
+	require.False(t, onlyIgnoredChanged(payload(CDCOpRead, nil, seen), DirtyUpdate, ignore))
+	require.False(t, onlyIgnoredChanged(payload(CDCOpCreate, nil, seen), DirtyInsert, ignore))
+	require.False(t, onlyIgnoredChanged(payload(CDCOpUpdate, base, seen), DirtyUpdate, nil))
+}

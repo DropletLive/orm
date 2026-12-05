@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -61,7 +62,8 @@ type CDCRowDecoder[T any] func(ctx Context, row map[string]json.RawMessage) (*T,
 type HandlerOption func(*handlerConfig)
 
 type handlerConfig struct {
-	watchFields []string
+	watchFields  []string
+	ignoreFields map[string]struct{}
 }
 
 // WatchFields skips Update events where none of the listed entity fields differ
@@ -81,6 +83,17 @@ func WatchFields(fields ...Field) HandlerOption {
 	return func(c *handlerConfig) { c.watchFields = append(c.watchFields, names...) }
 }
 
+func IgnoreFields(fields ...Field) HandlerOption {
+	return func(c *handlerConfig) {
+		if c.ignoreFields == nil {
+			c.ignoreFields = make(map[string]struct{}, len(fields))
+		}
+		for _, f := range fields {
+			c.ignoreFields[f.ColumnName()] = struct{}{}
+		}
+	}
+}
+
 // BuildDispatch wraps a typed user handler into the generic Dispatch closure.
 // Generated OnX methods call this.
 func BuildDispatch[T any, PT CDCRow[T]](
@@ -96,7 +109,7 @@ func BuildDispatch[T any, PT CDCRow[T]](
 		if err != nil {
 			return err
 		}
-		if !dirtyEventHasFieldChanges[T, PT](ev, cfg.watchFields) {
+		if !dirtyEventHasFieldChanges[T, PT](ev, cfg.watchFields) || onlyIgnoredChanged(msg.Data, ev.Op, cfg.ignoreFields) {
 			return nil
 		}
 
@@ -126,7 +139,7 @@ func BuildBatchDispatch[T any, PT CDCRow[T]](
 			if err != nil {
 				return err
 			}
-			if !dirtyEventHasFieldChanges[T, PT](ev, cfg.watchFields) {
+			if !dirtyEventHasFieldChanges[T, PT](ev, cfg.watchFields) || onlyIgnoredChanged(msg.Data, ev.Op, cfg.ignoreFields) {
 				continue
 			}
 			evs = append(evs, ev)
@@ -227,6 +240,36 @@ func dirtyEventHasFieldChanges[T any, PT CDCRow[T]](ev *DirtyEvent[T], fields []
 	}
 
 	return false
+}
+
+func onlyIgnoredChanged(data []byte, op DirtyOp, ignore map[string]struct{}) bool {
+	if len(ignore) == 0 || op != DirtyUpdate {
+		return false
+	}
+	var env cdcWireEnvelope
+	if err := json.Unmarshal(data, &env); err != nil || env.Op != CDCOpUpdate {
+		return false
+	}
+	before, err := decodeCDCRowImage(env.Before)
+	if err != nil || before == nil {
+		return false
+	}
+	after, err := decodeCDCRowImage(env.After)
+	if err != nil || after == nil {
+		return false
+	}
+	changed := false
+	for column, value := range after {
+		if bytes.Equal(before[column], value) {
+			continue
+		}
+		if _, ok := ignore[column]; !ok {
+			return false
+		}
+		changed = true
+	}
+
+	return changed
 }
 
 // ----- CDC entity registration -----
