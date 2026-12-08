@@ -42,6 +42,9 @@ jobs:
           --health-retries=20
       clickhouse:
         image: clickhouse/clickhouse-server:26.3
+        # Since 25.x the image limits a passwordless default user to localhost.
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: '1'
         ports:
           - 9942:9000
           - 9943:8123
