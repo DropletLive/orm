@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 25
     services:
       mysql:
-        image: mysql/mysql-server:8.0
+        image: mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: root
           MYSQL_DATABASE: test
@@ -41,7 +41,7 @@ jobs:
           --health-timeout=5s
           --health-retries=20
       clickhouse:
-        image: clickhouse/clickhouse-server:24
+        image: clickhouse/clickhouse-server:26.3
         ports:
           - 9942:9000
           - 9943:8123
@@ -69,7 +69,7 @@ jobs:
         run: |
           docker run --detach --name orm-ci-nats \
             --publish 9944:4222 --publish 9945:8222 \
-            nats:2.10-alpine -js -m 8222
+            nats:2.15-alpine -js -m 8222
           curl --fail --silent --show-error \
             --retry 30 --retry-all-errors --retry-delay 1 --max-time 2 \
             http://127.0.0.1:9945/healthz
